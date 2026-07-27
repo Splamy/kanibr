@@ -3,4 +3,26 @@ name = "caddy_kanidm_auth"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "kanibr"
+path = "src/main.rs"
+
 [dependencies]
+anyhow = "1"
+aes-gcm = "0.10"
+base64 = "0.22"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jsonwebtoken = "9"
+oauth2 = "4"
+openidconnect = { version = "3", features = ["reqwest"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
