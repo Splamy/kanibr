@@ -145,7 +145,10 @@ app.example.com {
 ```
 
 Caddy sets the `X-Forwarded-Uri` header with the original request path and
-query; kanibr uses this to redirect back after login.
+query; kanibr uses this to redirect back after login. As a defense against
+directive-order mistakes, `/auth` also returns `200` for the three public
+`/_kanidm-auth/` endpoints, allowing Caddy to continue to their reverse proxy
+instead of recursively redirecting them to login.
 
 ---
 
@@ -153,7 +156,7 @@ query; kanibr uses this to redirect back after login.
 
 | Method | Path                       | Description                                         |
 |--------|----------------------------|-----------------------------------------------------|
-| GET    | `/auth`                    | Forward-auth check; 200 + identity headers if valid, 302 to login otherwise. |
+| GET    | `/auth`                    | Forward-auth check; 200 for public auth routes or a valid session, 302 to login otherwise. |
 | GET    | `/_kanidm-auth/login`      | Initiate OAuth2/OIDC login with PKCE S256.         |
 | GET    | `/_kanidm-auth/callback`   | OAuth2 callback; validates state/nonce/code.       |
 | GET    | `/_kanidm-auth/logout`     | Clears session and flow cookies, redirects to `/`. |

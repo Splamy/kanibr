@@ -53,6 +53,13 @@ pub async fn handle<B>(
 // ── /auth ─────────────────────────────────────────────────────────────────────
 
 async fn handle_auth<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp {
+    if forwarded_uri(req).is_some_and(is_public_auth_uri) {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+    }
+
     let cookie_val = match get_cookie(req, session_cookie_name()) {
         Some(v) => v,
         None => {
@@ -91,10 +98,7 @@ async fn handle_auth<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp {
 }
 
 fn redirect_to_login<B>(req: &Request<B>, _state: &Arc<ServiceState>) -> Resp {
-    let return_uri = req
-        .headers()
-        .get("X-Forwarded-Uri")
-        .and_then(|v| v.to_str().ok())
+    let return_uri = forwarded_uri(req)
         .map(safe_redirect)
         .unwrap_or_else(|| "/".to_owned());
 
@@ -103,6 +107,19 @@ fn redirect_to_login<B>(req: &Request<B>, _state: &Arc<ServiceState>) -> Resp {
         urlencoding_encode(&return_uri)
     );
     redirect(location)
+}
+
+fn forwarded_uri<B>(req: &Request<B>) -> Option<&str> {
+    req.headers()
+        .get("X-Forwarded-Uri")
+        .and_then(|value| value.to_str().ok())
+}
+
+fn is_public_auth_uri(uri: &str) -> bool {
+    matches!(
+        uri.split_once('?').map_or(uri, |(path, _)| path),
+        "/_kanidm-auth/login" | "/_kanidm-auth/callback" | "/_kanidm-auth/logout"
+    )
 }
 
 // ── /_kanidm-auth/login ───────────────────────────────────────────────────────
@@ -509,6 +526,41 @@ mod tests {
         let loc = header_str(&resp, "location");
         // The encoded return path must appear in the redirect.
         assert!(loc.contains("%2Fdashboard"), "location missing path: {loc}");
+    }
+
+    #[tokio::test]
+    async fn test_auth_allows_public_auth_routes_without_session() {
+        for uri in [
+            "/_kanidm-auth/login?return=%2F",
+            "/_kanidm-auth/callback?code=abc&state=xyz",
+            "/_kanidm-auth/logout",
+        ] {
+            let state = test_state();
+            let resp = handle(
+                req_with_header("GET", "/auth", "X-Forwarded-Uri", uri),
+                state,
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), 200, "public auth route was blocked: {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_auth_does_not_allow_unknown_reserved_route() {
+        let state = test_state();
+        let resp = handle(
+            req_with_header(
+                "GET",
+                "/auth",
+                "X-Forwarded-Uri",
+                "/_kanidm-auth/login/extra",
+            ),
+            state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 302);
     }
 
     #[tokio::test]
