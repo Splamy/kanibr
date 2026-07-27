@@ -57,6 +57,7 @@ Cookie names will be host-only (`__Host-` prefix), so sessions cannot cross virt
 7. Add unit and integration coverage for config grouping, malformed/tampered/expired cookies, cross-service replay, redirect sanitization, claim/header conversion, OAuth success/failure paths with a mock provider, and Unix-socket HTTP behavior.
 8. Document Kanidm integration setup, environment variables, secret generation, Caddy routing/`forward_auth` examples, socket ownership/permissions, logout behavior, and operational startup.
 9. Run the repository's formatter, lints, and complete test suite; resolve all introduced failures.
+10. Provide a Nix flake with reproducible package and development-shell outputs plus a secure multi-service NixOS module using systemd credentials.
 
 ## Notes and considerations
 
@@ -66,3 +67,4 @@ Cookie names will be host-only (`__Host-` prefix), so sessions cannot cross virt
 - No refresh tokens will be requested or persisted. Expired local sessions restart the authorization flow; an existing Kanidm SSO session should make this effectively transparent.
 - Socket paths are configuration, not persistent application state. An existing path is removed only when it is verifiably a Unix socket; regular files are never overwritten.
 - Assumption from the supplied examples: `KANIBR_CONFIG_A_SERVICE_NAME=...` and `KANIBR_OTHER_CONFIG_SERVICE_NAME=...` define groups named `CONFIG_A` and `OTHER_CONFIG`. This can be adjusted before implementation if a different split was intended.
+- The NixOS module accepts secret file names as strings and loads their contents with systemd credentials, preventing cookie and client secrets from being copied into the Nix store.

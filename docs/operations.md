@@ -198,3 +198,66 @@ Header values containing non-printable or non-ASCII bytes are silently omitted.
   kanibr users.
 - Kanidm's scope mapping controls what claims are returned.  `kanibr` trusts
   the OIDC provider's scope decision and does not add local group rules.
+
+---
+
+## 9. Nix
+
+The repository flake provides:
+
+- `packages.<system>.kanibr` and the default package;
+- `devShells.<system>.default` with the Rust toolchain, Clippy, rustfmt, and
+  rust-analyzer;
+- `nixosModules.kanibr` and `nixosModules.default`.
+
+Build the package or enter the development shell with:
+
+```bash
+nix build
+nix develop
+```
+
+### NixOS module
+
+Import the module from the flake and configure one attribute for every Kanidm
+integration. Attribute names are the exact uppercase configuration grouping
+keys and may contain only `A-Z`, `0-9`, and `_`.
+
+```nix
+{
+  inputs.kanibr.url = "github:OWNER/caddy_kanidm_auth";
+
+  outputs = { nixpkgs, kanibr, ... }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        kanibr.nixosModules.default
+        {
+          services.kanibr = {
+            enable = true;
+            cookieSecretFile = "/run/secrets/kanibr-cookie";
+
+            services.APP = {
+              serviceName = "my-app";
+              issuerUrl = "https://idm.example.com/oauth2/openid/myapp/";
+              clientId = "myapp";
+              clientSecretFile = "/run/secrets/kanibr-myapp-client";
+              externalUrl = "https://app.example.com";
+              # Defaults to /run/kanibr/app.sock.
+            };
+          };
+
+          # The module creates this group and owns its sockets with mode 0660.
+          users.users.caddy.extraGroups = [ "kanibr" ];
+        }
+      ];
+    };
+  };
+}
+```
+
+Both secret options are strings naming runtime files rather than Nix paths.
+The module loads their contents with systemd credentials; secret values are
+therefore not copied into the Nix store. The cookie secret file contains the
+base64 value generated in section 2, and each client secret file contains the
+corresponding Kanidm HTTP Basic secret.
