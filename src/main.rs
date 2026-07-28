@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio::sync::watch;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[tokio::main]
@@ -58,6 +58,11 @@ async fn main() -> Result<()> {
     for (state, listener) in service_states.into_iter().zip(listeners) {
         let rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(server::run_service(state, listener, rx)));
+    }
+
+    // Notify systemd after sockets and handlers are set up
+    if let Err(err) = sd_notify::notify(&[sd_notify::NotifyState::Ready]) {
+        warn!("Failed to notify systemd: {}", err);
     }
 
     info!("all services running; waiting for shutdown signal");

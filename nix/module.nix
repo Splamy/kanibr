@@ -174,7 +174,7 @@ in
       // lib.foldl' lib.recursiveUpdate { } (mapAttrsToList environmentFor cfg.services);
 
       serviceConfig = {
-        Type = "simple";
+        Type = "notify";
         ExecStart = lib.getExe cfg.package;
         User = cfg.user;
         Group = cfg.group;
