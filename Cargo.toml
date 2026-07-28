@@ -1,5 +1,5 @@
 [package]
-name = "caddy_kanidm_auth"
+name = "kanibr"
 version = "0.1.0"
 edition = "2024"
 

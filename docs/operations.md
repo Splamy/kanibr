@@ -249,7 +249,7 @@ keys and may contain only `A-Z`, `0-9`, and `_`.
 
 ```nix
 {
-  inputs.kanibr.url = "github:OWNER/caddy_kanidm_auth";
+  inputs.kanibr.url = "github:OWNER/kanibr";
 
   outputs = { nixpkgs, kanibr, ... }: {
     nixosConfigurations.host = nixpkgs.lib.nixosSystem {
