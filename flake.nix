@@ -34,6 +34,7 @@
           commonArgs
           // {
             inherit cargoArtifacts;
+            meta.mainProgram = "kanibr";
           }
         );
     in
@@ -100,6 +101,9 @@
           evaluatedService = moduleConfig.config.systemd.services.kanibr;
           moduleEvaluation =
             assert evaluatedService.environment.KANIBR_APP_CLIENT_ID == "example";
+            assert evaluatedService.environment.KANIBR_COOKIE_SECRET_FILE == "%d/cookie-secret";
+            assert evaluatedService.environment.KANIBR_APP_CLIENT_SECRET_FILE == "%d/client-secret-app";
+            assert evaluatedService.serviceConfig.ExecStart == "${self.packages.${system}.kanibr}/bin/kanibr";
             assert builtins.elem "cookie-secret:/run/secrets/kanibr-cookie" evaluatedService.serviceConfig.LoadCredential;
             pkgs.runCommand "kanibr-module-evaluation" { } "touch $out";
         in

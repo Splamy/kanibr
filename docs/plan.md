@@ -58,6 +58,7 @@ Cookie names will be host-only (`__Host-` prefix), so sessions cannot cross virt
 8. Document Kanidm integration setup, environment variables, secret generation, Caddy routing/`forward_auth` examples, socket ownership/permissions, logout behavior, and operational startup.
 9. Run the repository's formatter, lints, and complete test suite; resolve all introduced failures.
 10. Provide a Nix flake with reproducible package and development-shell outputs plus a secure multi-service NixOS module using systemd credentials.
+11. Support loading global and per-service secrets from mutually exclusive `*_FILE` environment variables and pass NixOS systemd credential paths directly to the daemon.
 
 ## Notes and considerations
 

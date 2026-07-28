@@ -61,10 +61,13 @@ Store the result in `KANIBR_COOKIE_SECRET`.
 
 ### Global
 
-| Variable            | Required | Description                                          |
-|---------------------|----------|------------------------------------------------------|
-| `KANIBR_COOKIE_SECRET` | **yes** | Base64-encoded signing/encryption secret (≥ 32 B). |
-| `KANIBR_LOG`        | no       | `tracing` filter string (e.g. `info`, `debug,hyper=warn`). |
+| Variable                    | Required | Description                                          |
+|-----------------------------|----------|------------------------------------------------------|
+| `KANIBR_COOKIE_SECRET`      | one of   | Base64-encoded signing/encryption secret (≥ 32 B).   |
+| `KANIBR_COOKIE_SECRET_FILE` | one of   | File containing the base64-encoded cookie secret.   |
+| `KANIBR_LOG`                | no       | `tracing` filter string (e.g. `info`, `debug,hyper=warn`). |
+
+`KANIBR_COOKIE_SECRET` and `KANIBR_COOKIE_SECRET_FILE` are mutually exclusive.
 
 ### Per-service (`<KEY>` = any `A-Z0-9_` label, e.g. `APP`)
 
@@ -73,7 +76,8 @@ Store the result in `KANIBR_COOKIE_SECRET`.
 | `KANIBR_APP_SERVICE_NAME`         | **yes**  | Human-readable unique service name.                                    |
 | `KANIBR_APP_ISSUER_URL`           | **yes**  | Client-specific Kanidm OIDC issuer URL.                                |
 | `KANIBR_APP_CLIENT_ID`            | **yes**  | Kanidm integration name / client ID.                                   |
-| `KANIBR_APP_CLIENT_SECRET`        | **yes**  | Kanidm basic client secret.                                            |
+| `KANIBR_APP_CLIENT_SECRET`        | one of   | Kanidm basic client secret.                                            |
+| `KANIBR_APP_CLIENT_SECRET_FILE`   | one of   | File containing the Kanidm basic client secret.                        |
 | `KANIBR_APP_EXTERNAL_URL`         | **yes**  | Protected origin, e.g. `https://app.example.com/`.                    |
 | `KANIBR_APP_SOCKET_PATH`          | **yes**  | Absolute Unix socket path, e.g. `/run/kanibr/app.sock`.               |
 | `KANIBR_APP_SCOPES`               | no       | Space-separated OIDC scopes (default: `openid profile email groups_name`). Must include `openid`. |
@@ -84,16 +88,20 @@ KANIBR_APP_SERVICE_NAME=my-app
 KANIBR_API_SERVICE_NAME=my-api
 ```
 
+For each service, `CLIENT_SECRET` and `CLIENT_SECRET_FILE` are mutually
+exclusive. Secret files may end with a Unix or Windows newline; only those
+trailing newline characters are removed.
+
 ---
 
 ## 4. Running kanibr
 
 ```bash
-export KANIBR_COOKIE_SECRET="$(openssl rand -base64 32)"
+export KANIBR_COOKIE_SECRET_FILE="/run/secrets/kanibr-cookie"
 export KANIBR_APP_SERVICE_NAME="my-app"
 export KANIBR_APP_ISSUER_URL="https://idm.example.com/oauth2/openid/myapp/"
 export KANIBR_APP_CLIENT_ID="myapp"
-export KANIBR_APP_CLIENT_SECRET="<kanidm-basic-secret>"
+export KANIBR_APP_CLIENT_SECRET_FILE="/run/secrets/kanibr-myapp-client"
 export KANIBR_APP_EXTERNAL_URL="https://app.example.com/"
 export KANIBR_APP_SOCKET_PATH="/run/kanibr/app.sock"
 
@@ -273,7 +281,9 @@ keys and may contain only `A-Z`, `0-9`, and `_`.
 ```
 
 Both secret options are strings naming runtime files rather than Nix paths.
-The module loads their contents with systemd credentials; secret values are
-therefore not copied into the Nix store. The cookie secret file contains the
-base64 value generated in section 2, and each client secret file contains the
-corresponding Kanidm HTTP Basic secret.
+The module loads them as systemd credentials and passes their credential paths
+directly to kanibr through the `*_FILE` variables. No shell wrapper or
+secret-valued environment variables are used, and secret values are not copied
+into the Nix store. The cookie secret file contains the base64 value generated
+in section 2, and each client secret file contains the corresponding Kanidm
+HTTP Basic secret.

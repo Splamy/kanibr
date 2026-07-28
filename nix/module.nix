@@ -7,7 +7,6 @@
 }:
 let
   inherit (lib)
-    concatMapStringsSep
     mapAttrsToList
     mkEnableOption
     mkIf
@@ -75,34 +74,13 @@ let
     "KANIBR_${key}_SERVICE_NAME" = service.serviceName;
     "KANIBR_${key}_ISSUER_URL" = service.issuerUrl;
     "KANIBR_${key}_CLIENT_ID" = service.clientId;
+    "KANIBR_${key}_CLIENT_SECRET_FILE" = "%d/${clientCredentialName key}";
     "KANIBR_${key}_EXTERNAL_URL" = service.externalUrl;
     "KANIBR_${key}_SOCKET_PATH" = service.socketPath;
     "KANIBR_${key}_SCOPES" = lib.concatStringsSep " " service.scopes;
   };
 
   clientCredentialName = key: "client-secret-${lib.toLower key}";
-
-  secretExports = concatMapStringsSep "\n" (
-    key:
-    let
-      credential = clientCredentialName key;
-    in
-    ''
-      export KANIBR_${key}_CLIENT_SECRET
-      KANIBR_${key}_CLIENT_SECRET="$(< "$CREDENTIALS_DIRECTORY/${credential}")"
-    ''
-  ) serviceKeys;
-
-  launcher = pkgs.writeShellScript "kanibr-start" ''
-    set -eu
-
-    export KANIBR_COOKIE_SECRET
-    KANIBR_COOKIE_SECRET="$(< "$CREDENTIALS_DIRECTORY/cookie-secret")"
-
-    ${secretExports}
-
-    exec ${lib.getExe cfg.package}
-  '';
 in
 {
   options.services.kanibr = {
@@ -190,13 +168,14 @@ in
       after = [ "network-online.target" ];
 
       environment = {
+        KANIBR_COOKIE_SECRET_FILE = "%d/cookie-secret";
         KANIBR_LOG = cfg.logLevel;
       }
       // lib.foldl' lib.recursiveUpdate { } (mapAttrsToList environmentFor cfg.services);
 
       serviceConfig = {
         Type = "simple";
-        ExecStart = launcher;
+        ExecStart = lib.getExe cfg.package;
         User = cfg.user;
         Group = cfg.group;
         RuntimeDirectory = "kanibr";

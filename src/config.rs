@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -16,13 +17,12 @@ const REQUIRED_SETTINGS: &[&str] = &[
     "SERVICE_NAME",
     "ISSUER_URL",
     "CLIENT_ID",
-    "CLIENT_SECRET",
     "EXTERNAL_URL",
     "SOCKET_PATH",
 ];
 
 /// Optional settings (have defaults).
-const OPTIONAL_SETTINGS: &[&str] = &["SCOPES"];
+const OPTIONAL_SETTINGS: &[&str] = &["CLIENT_SECRET", "CLIENT_SECRET_FILE", "SCOPES"];
 
 /// All recognised per-service setting suffixes.
 fn all_settings() -> Vec<&'static str> {
@@ -32,7 +32,7 @@ fn all_settings() -> Vec<&'static str> {
 }
 
 /// Global variable names (the part after the `KANIBR_` prefix).
-const GLOBAL_VARS: &[&str] = &["COOKIE_SECRET", "LOG"];
+const GLOBAL_VARS: &[&str] = &["COOKIE_SECRET", "COOKIE_SECRET_FILE", "LOG"];
 
 const DEFAULT_SCOPES: &str = "openid profile email groups_name";
 const MIN_SECRET_BYTES: usize = 32;
@@ -120,12 +120,10 @@ pub fn parse_from_vars(vars: &HashMap<String, String>) -> Result<Config> {
 // ── Internal parsing helpers ─────────────────────────────────────────────────
 
 fn parse_global(vars: &HashMap<String, String>) -> Result<GlobalConfig> {
-    let raw_secret = vars
-        .get("KANIBR_COOKIE_SECRET")
-        .context("KANIBR_COOKIE_SECRET is required")?;
+    let raw_secret = read_secret(vars, "KANIBR_COOKIE_SECRET", "KANIBR_COOKIE_SECRET_FILE")?;
     let cookie_secret = base64::engine::general_purpose::STANDARD
-        .decode(raw_secret)
-        .context("KANIBR_COOKIE_SECRET must be valid base64")?;
+        .decode(&raw_secret)
+        .context("cookie secret must be valid base64")?;
     if cookie_secret.len() < MIN_SECRET_BYTES {
         bail!(
             "KANIBR_COOKIE_SECRET must decode to at least {} bytes (got {})",
@@ -227,7 +225,11 @@ fn parse_service(key: &str, vars: &HashMap<String, String>) -> Result<ServiceCon
     if client_id.is_empty() {
         bail!("CLIENT_ID must not be empty");
     }
-    let client_secret = get("CLIENT_SECRET")?;
+    let client_secret = read_secret(
+        vars,
+        &format!("KANIBR_{key}_CLIENT_SECRET"),
+        &format!("KANIBR_{key}_CLIENT_SECRET_FILE"),
+    )?;
     if client_secret.is_empty() {
         bail!("CLIENT_SECRET must not be empty");
     }
@@ -291,6 +293,27 @@ fn parse_url(raw: &str, label: &str) -> Result<Url> {
     Url::parse(raw).with_context(|| format!("{label} is not a valid URL: {raw:?}"))
 }
 
+fn read_secret(
+    vars: &HashMap<String, String>,
+    value_variable: &str,
+    file_variable: &str,
+) -> Result<String> {
+    match (vars.get(value_variable), vars.get(file_variable)) {
+        (Some(_), Some(_)) => {
+            bail!("{value_variable} and {file_variable} are mutually exclusive")
+        }
+        (Some(value), None) => Ok(value.clone()),
+        (None, Some(path)) => {
+            let value = fs::read_to_string(path)
+                .with_context(|| format!("failed to read secret from {file_variable}"))?;
+            Ok(value.trim_end_matches(['\r', '\n']).to_owned())
+        }
+        (None, None) => {
+            bail!("one of {value_variable} or {file_variable} is required")
+        }
+    }
+}
+
 fn validate_url_authority(url: &Url, label: &str) -> Result<()> {
     if url.host_str().is_none() {
         bail!("{label} must include a host");
@@ -352,7 +375,21 @@ pub fn test_service_config() -> ServiceConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    static SECRET_FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn secret_file(contents: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "kanibr-config-test-{}-{}",
+            std::process::id(),
+            SECRET_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, contents).expect("write test secret file");
+        path
+    }
 
     /// Build a minimal valid variable map for a single service.
     fn base_vars() -> HashMap<String, String> {
@@ -448,6 +485,44 @@ mod tests {
     }
 
     #[test]
+    fn test_client_secret_loaded_from_file() {
+        let mut vars = base_vars();
+        let path = secret_file("client-secret-from-file\r\n");
+        vars.remove("KANIBR_MY_CLIENT_SECRET");
+        vars.insert(
+            "KANIBR_MY_CLIENT_SECRET_FILE".into(),
+            path.display().to_string(),
+        );
+
+        let config = parse_from_vars(&vars).expect("client secret file should parse");
+        assert_eq!(config.services[0].client_secret, "client-secret-from-file");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn test_client_secret_value_and_file_are_mutually_exclusive() {
+        let mut vars = base_vars();
+        let path = secret_file("unused");
+        vars.insert(
+            "KANIBR_MY_CLIENT_SECRET_FILE".into(),
+            path.display().to_string(),
+        );
+
+        let error = format!("{:#}", parse_from_vars(&vars).unwrap_err());
+        assert!(error.contains("mutually exclusive"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn test_client_secret_requires_value_or_file() {
+        let mut vars = base_vars();
+        vars.remove("KANIBR_MY_CLIENT_SECRET");
+
+        let error = format!("{:#}", parse_from_vars(&vars).unwrap_err());
+        assert!(error.contains("CLIENT_SECRET"));
+    }
+
+    #[test]
     fn test_duplicate_service_name() {
         let mut vars = base_vars();
         vars.insert("KANIBR_B_SERVICE_NAME".into(), "my-service".into()); // same name
@@ -524,6 +599,51 @@ mod tests {
         let mut vars = base_vars();
         vars.insert("KANIBR_COOKIE_SECRET".into(), "!!!not-base64!!!".into());
         assert!(parse_from_vars(&vars).is_err());
+    }
+
+    #[test]
+    fn test_cookie_secret_loaded_from_file() {
+        let mut vars = base_vars();
+        let path = secret_file(&format!(
+            "{}\n",
+            base64::engine::general_purpose::STANDARD.encode([7u8; 32])
+        ));
+        vars.remove("KANIBR_COOKIE_SECRET");
+        vars.insert(
+            "KANIBR_COOKIE_SECRET_FILE".into(),
+            path.display().to_string(),
+        );
+
+        let config = parse_from_vars(&vars).expect("cookie secret file should parse");
+        assert_eq!(config.global.cookie_secret, vec![7u8; 32]);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn test_cookie_secret_value_and_file_are_mutually_exclusive() {
+        let mut vars = base_vars();
+        let path = secret_file("unused");
+        vars.insert(
+            "KANIBR_COOKIE_SECRET_FILE".into(),
+            path.display().to_string(),
+        );
+
+        let error = parse_from_vars(&vars).unwrap_err().to_string();
+        assert!(error.contains("mutually exclusive"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn test_cookie_secret_file_read_error_identifies_variable() {
+        let mut vars = base_vars();
+        vars.remove("KANIBR_COOKIE_SECRET");
+        vars.insert(
+            "KANIBR_COOKIE_SECRET_FILE".into(),
+            "/definitely/missing/kanibr-cookie-secret".into(),
+        );
+
+        let error = parse_from_vars(&vars).unwrap_err().to_string();
+        assert!(error.contains("KANIBR_COOKIE_SECRET_FILE"));
     }
 
     #[test]
