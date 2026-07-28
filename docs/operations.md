@@ -113,6 +113,10 @@ writable by the user running `kanibr`.  Caddy (the forward_auth client) and
 the `kanibr` process must share a Unix group (or the directory can be
 world-readable — but prefer a shared group).
 
+When running outside the supplied NixOS module, start kanibr with a restrictive
+umask such as `0007` and keep the socket directory inaccessible to untrusted
+local users. The NixOS module applies both settings automatically.
+
 If `SOCKET_PATH` already exists as a **socket file** at startup it is removed
 and reused.  If it exists as any other file type, startup fails to prevent
 overwriting unexpected files.
@@ -183,6 +187,12 @@ Header values containing non-printable or non-ASCII bytes are silently omitted.
   capped at the OIDC ID token expiry (max 24 h as a safety cap).
 - Both cookies use `__Host-` prefix (requires HTTPS), `Secure`, `HttpOnly`,
   `SameSite=Lax`, `Path=/`.
+- Cookie values are capped below common browser cookie limits. Excessive OIDC
+  claim data is rejected rather than creating a session that browsers cannot
+  return reliably.
+- Login, callback, and logout responses disable caching and referrer
+  propagation so OAuth codes and state values are not forwarded to the
+  protected application through the `Referer` header.
 - No refresh tokens are stored; an expired session restarts the login flow.
   An active Kanidm SSO session makes this transparent to the user.
 - **Provider logout** is intentionally excluded.  `/_kanidm-auth/logout`
@@ -201,6 +211,9 @@ Header values containing non-printable or non-ASCII bytes are silently omitted.
   kanibr users.
 - Kanidm's scope mapping controls what claims are returned.  `kanibr` trusts
   the OIDC provider's scope decision and does not add local group rules.
+- OIDC ID tokens are checked for signature, issuer, audience, expiry, nonce,
+  and (when present) access-token hash. OAuth state and PKCE verifier values
+  remain in an authenticated-encrypted, short-lived browser cookie.
 
 ---
 

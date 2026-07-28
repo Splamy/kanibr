@@ -11,6 +11,8 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixListener;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::{Duration, timeout};
 use tracing::{error, info, warn};
 
 use crate::handlers;
@@ -73,6 +75,7 @@ pub async fn run_service(
 
     info!(service = %service_name, socket = %socket_path.display(), "listening");
 
+    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             result = listener.accept() => {
@@ -80,7 +83,7 @@ pub async fn run_service(
                     Ok((stream, _)) => {
                         let state = state.clone();
                         let sn = service_name.clone();
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             let io = TokioIo::new(stream);
                             let svc = service_fn(move |req| {
                                 let state = state.clone();
@@ -99,12 +102,33 @@ pub async fn run_service(
                     }
                 }
             }
+            result = connections.join_next(), if !connections.is_empty() => {
+                if let Some(Err(e)) = result {
+                    warn!(service = %service_name, error = %e, "connection task failed");
+                }
+            }
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     break;
                 }
             }
         }
+    }
+
+    let drain_connections = async {
+        while let Some(result) = connections.join_next().await {
+            if let Err(e) = result {
+                warn!(service = %service_name, error = %e, "connection task failed");
+            }
+        }
+    };
+    if timeout(Duration::from_secs(10), drain_connections)
+        .await
+        .is_err()
+    {
+        warn!(service = %service_name, "aborting connections after shutdown timeout");
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
     }
 
     // Remove the socket file on clean shutdown.
@@ -243,5 +267,35 @@ mod tests {
 
         shutdown_tx.send(true).expect("send shutdown");
         server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn test_shutdown_waits_for_open_connections() {
+        let path = socket_path("drains-connections");
+        let _ = std::fs::remove_file(&path);
+
+        let state = test_state(path.clone());
+        let listener = bind_unix_listener(&path).expect("bind");
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut server = tokio::spawn(run_service(state, listener, shutdown_rx));
+
+        let stream = tokio::net::UnixStream::connect(&path)
+            .await
+            .expect("connect to test socket");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        shutdown_tx.send(true).expect("send shutdown");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut server)
+                .await
+                .is_err(),
+            "server stopped before its open connection completed"
+        );
+
+        drop(stream);
+        tokio::time::timeout(std::time::Duration::from_secs(1), server)
+            .await
+            .expect("server should stop after connection closes")
+            .expect("server task");
     }
 }

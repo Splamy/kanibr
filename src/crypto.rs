@@ -61,6 +61,7 @@ pub struct FlowState {
 
 /// Wire format: 12-byte GCM nonce prepended to ciphertext, then base64url-NoPad.
 const FLOW_COOKIE_NAME: &str = "__Host-kanibr-flow";
+const MAX_COOKIE_VALUE_LEN: usize = 3800;
 
 pub fn seal_flow_cookie(state: &FlowState, keys: &CryptoKeys) -> Result<String> {
     let plaintext = serde_json::to_vec(state).context("serialising flow state")?;
@@ -73,10 +74,17 @@ pub fn seal_flow_cookie(state: &FlowState, keys: &CryptoKeys) -> Result<String> 
 
     let mut combined = nonce.to_vec();
     combined.extend(ciphertext);
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&combined))
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&combined);
+    if encoded.len() > MAX_COOKIE_VALUE_LEN {
+        bail!("flow cookie exceeds browser-safe size");
+    }
+    Ok(encoded)
 }
 
 pub fn open_flow_cookie(encoded: &str, keys: &CryptoKeys, service_name: &str) -> Result<FlowState> {
+    if encoded.len() > MAX_COOKIE_VALUE_LEN {
+        bail!("flow cookie exceeds maximum size");
+    }
     let combined = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .context("base64 decoding flow cookie")?;
@@ -95,7 +103,7 @@ pub fn open_flow_cookie(encoded: &str, keys: &CryptoKeys, service_name: &str) ->
         serde_json::from_slice(&plaintext).context("deserialising flow state")?;
 
     let now = unix_now();
-    if state.expires_at < now {
+    if state.expires_at <= now {
         bail!("flow cookie has expired");
     }
     if state.service_name != service_name {
@@ -132,9 +140,15 @@ pub struct SessionClaims {
 const SESSION_COOKIE_NAME: &str = "__Host-kanibr-session";
 
 pub fn sign_session_jwt(claims: &SessionClaims, keys: &CryptoKeys) -> Result<String> {
+    validate_session_claims(claims)?;
     let header = Header::new(Algorithm::HS256);
     let encoding_key = EncodingKey::from_secret(&keys.session_sign);
-    jsonwebtoken::encode(&header, claims, &encoding_key).context("signing session JWT")
+    let token =
+        jsonwebtoken::encode(&header, claims, &encoding_key).context("signing session JWT")?;
+    if token.len() > MAX_COOKIE_VALUE_LEN {
+        bail!("session token exceeds browser-safe cookie size");
+    }
+    Ok(token)
 }
 
 pub fn verify_session_jwt(
@@ -142,24 +156,39 @@ pub fn verify_session_jwt(
     keys: &CryptoKeys,
     service_name: &str,
 ) -> Result<SessionClaims> {
+    if token.len() > MAX_COOKIE_VALUE_LEN {
+        bail!("session token exceeds maximum size");
+    }
     let decoding_key = DecodingKey::from_secret(&keys.session_sign);
     let mut validation = Validation::new(Algorithm::HS256);
     // We validate `exp` ourselves; disable audience check (no `aud` claim).
     validation.set_audience(&[""]);
     validation.validate_aud = false;
+    validation.leeway = 0;
 
     let data = jsonwebtoken::decode::<SessionClaims>(token, &decoding_key, &validation)
         .context("verifying session JWT")?;
 
     let claims = data.claims;
+    validate_session_claims(&claims)?;
     let now = unix_now();
-    if claims.exp < now {
+    if claims.exp <= now {
         bail!("session token has expired");
     }
     if claims.service != service_name {
         bail!("session token is bound to a different service");
     }
     Ok(claims)
+}
+
+fn validate_session_claims(claims: &SessionClaims) -> Result<()> {
+    if claims.sub.is_empty() {
+        bail!("session subject must not be empty");
+    }
+    if claims.exp <= claims.iat {
+        bail!("session expiry must be after its issue time");
+    }
+    Ok(())
 }
 
 pub fn session_cookie_name() -> &'static str {
@@ -275,6 +304,17 @@ mod tests {
         assert!(open_flow_cookie(&encoded, &keys2, "my-service").is_err());
     }
 
+    #[test]
+    fn test_oversized_flow_cookie_rejected() {
+        let keys = test_keys();
+        let mut state = sample_flow(300);
+        state.return_uri = format!("/{}", "a".repeat(MAX_COOKIE_VALUE_LEN));
+        assert!(seal_flow_cookie(&state, &keys).is_err());
+        assert!(
+            open_flow_cookie(&"a".repeat(MAX_COOKIE_VALUE_LEN + 1), &keys, "my-service").is_err()
+        );
+    }
+
     // ── Session JWT ──────────────────────────────────────────────────────────
 
     #[test]
@@ -304,7 +344,8 @@ mod tests {
     #[test]
     fn test_session_jwt_expired() {
         let keys = test_keys();
-        let claims = sample_session(-10);
+        let mut claims = sample_session(-10);
+        claims.iat -= 20;
         let token = sign_session_jwt(&claims, &keys).unwrap();
         assert!(verify_session_jwt(&token, &keys, "my-service").is_err());
     }
@@ -324,5 +365,28 @@ mod tests {
         let claims = sample_session(3600);
         let token = sign_session_jwt(&claims, &keys1).unwrap();
         assert!(verify_session_jwt(&token, &keys2, "my-service").is_err());
+    }
+
+    #[test]
+    fn test_invalid_session_claims_rejected() {
+        let keys = test_keys();
+        let mut claims = sample_session(3600);
+        claims.sub.clear();
+        assert!(sign_session_jwt(&claims, &keys).is_err());
+
+        let mut claims = sample_session(3600);
+        claims.exp = claims.iat;
+        assert!(sign_session_jwt(&claims, &keys).is_err());
+    }
+
+    #[test]
+    fn test_oversized_session_cookie_rejected() {
+        let keys = test_keys();
+        let mut claims = sample_session(3600);
+        claims.groups = vec!["a".repeat(MAX_COOKIE_VALUE_LEN)];
+        assert!(sign_session_jwt(&claims, &keys).is_err());
+        assert!(
+            verify_session_jwt(&"a".repeat(MAX_COOKIE_VALUE_LEN + 1), &keys, "my-service").is_err()
+        );
     }
 }

@@ -9,7 +9,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use oauth2::{AuthorizationCode, PkceCodeChallenge};
 use openidconnect::core::CoreResponseType;
 use openidconnect::reqwest::async_http_client;
-use openidconnect::{AuthenticationFlow, CsrfToken, Nonce, Scope, TokenResponse};
+use openidconnect::{
+    AccessTokenHash, AuthenticationFlow, CsrfToken, Nonce, OAuth2TokenResponse, Scope,
+    TokenResponse,
+};
 use tracing::{debug, warn};
 
 use crate::crypto::{
@@ -33,7 +36,7 @@ pub async fn handle<B>(
 
     debug!(method = %method, path = %path, "request");
 
-    let resp = match (&method, path.as_str()) {
+    let mut resp = match (&method, path.as_str()) {
         (&Method::GET, "/auth") => handle_auth(&req, &state).await,
         (&Method::GET, "/_kanidm-auth/login") => handle_login(&req, &state).await,
         (&Method::GET, "/_kanidm-auth/callback") => handle_callback(&req, &state).await,
@@ -47,6 +50,12 @@ pub async fn handle<B>(
         (_, p) if p.starts_with("/_kanidm-auth/") => text(StatusCode::NOT_FOUND, "not found"),
         _ => text(StatusCode::NOT_FOUND, "not found"),
     };
+    if matches!(
+        path.as_str(),
+        "/_kanidm-auth/login" | "/_kanidm-auth/callback" | "/_kanidm-auth/logout"
+    ) {
+        add_sensitive_response_headers(&mut resp);
+    }
     Ok(resp)
 }
 
@@ -266,6 +275,29 @@ async fn handle_callback<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp
                 return text(StatusCode::BAD_GATEWAY, "ID token validation failed");
             }
         };
+        if let Some(expected_hash) = claims.access_token_hash() {
+            let signing_algorithm = match id_token.signing_alg() {
+                Ok(algorithm) => algorithm,
+                Err(e) => {
+                    warn!(error = %e, "could not determine ID token signing algorithm");
+                    return text(StatusCode::BAD_GATEWAY, "ID token validation failed");
+                }
+            };
+            let actual_hash = match AccessTokenHash::from_token(
+                token_response.access_token(),
+                &signing_algorithm,
+            ) {
+                Ok(hash) => hash,
+                Err(e) => {
+                    warn!(error = %e, "could not validate access token hash");
+                    return text(StatusCode::BAD_GATEWAY, "ID token validation failed");
+                }
+            };
+            if actual_hash != *expected_hash {
+                warn!("access token hash did not match ID token");
+                return text(StatusCode::BAD_GATEWAY, "ID token validation failed");
+            }
+        }
         claims.expiration().timestamp()
     };
 
@@ -332,8 +364,10 @@ pub fn safe_redirect(raw: &str) -> String {
     // Must start with "/" but not be protocol-relative ("//").
     // Since all valid relative paths begin with "/", scheme-bearing URIs like
     // `javascript:` or `https://` are rejected by the leading-slash check.
-    if !raw.starts_with('/')
+    if raw.len() > 2048
+        || !raw.starts_with('/')
         || raw.starts_with("//")
+        || raw.contains('\\')
         || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
     {
         return "/".to_owned();
@@ -396,6 +430,21 @@ fn redirect(location: String) -> Resp {
         .header("Location", location)
         .body(Full::new(Bytes::new()))
         .unwrap()
+}
+
+fn add_sensitive_response_headers(response: &mut Resp) {
+    response.headers_mut().insert(
+        "Cache-Control",
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response.headers_mut().insert(
+        "Pragma",
+        hyper::header::HeaderValue::from_static("no-cache"),
+    );
+    response.headers_mut().insert(
+        "Referrer-Policy",
+        hyper::header::HeaderValue::from_static("no-referrer"),
+    );
 }
 
 /// Extract `preferred_username`, `sub`, `name`, `email`, and `groups` from the
@@ -759,6 +808,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resp.status(), 502);
+        assert_eq!(header_str(&resp, "cache-control"), "no-store");
+        assert_eq!(header_str(&resp, "pragma"), "no-cache");
+        assert_eq!(header_str(&resp, "referrer-policy"), "no-referrer");
     }
 
     #[tokio::test]
@@ -873,6 +925,12 @@ mod tests {
     }
 
     #[test]
+    fn test_safe_redirect_backslashes_rejected() {
+        assert_eq!(safe_redirect("/\\evil.com"), "/");
+        assert_eq!(safe_redirect("/path\\segment"), "/");
+    }
+
+    #[test]
     fn test_safe_redirect_no_leading_slash() {
         assert_eq!(safe_redirect("relative/path"), "/");
     }
@@ -902,6 +960,11 @@ mod tests {
     fn test_safe_redirect_control_characters_rejected() {
         assert_eq!(safe_redirect("/safe\r\nlocation"), "/");
         assert_eq!(safe_redirect("/safe\u{7f}location"), "/");
+    }
+
+    #[test]
+    fn test_safe_redirect_oversized_path_rejected() {
+        assert_eq!(safe_redirect(&format!("/{}", "a".repeat(2048))), "/");
     }
 
     #[test]
