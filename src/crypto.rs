@@ -133,7 +133,7 @@ pub struct SessionClaims {
     pub service: String,
     /// Issued-at (Unix timestamp).
     pub iat: i64,
-    /// Expiry (Unix timestamp) — never exceeds the OIDC token expiry.
+    /// Expiry (Unix timestamp) — set from the per-service `SESSION_TTL`.
     pub exp: i64,
 }
 

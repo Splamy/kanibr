@@ -22,7 +22,12 @@ const REQUIRED_SETTINGS: &[&str] = &[
 ];
 
 /// Optional settings (have defaults).
-const OPTIONAL_SETTINGS: &[&str] = &["CLIENT_SECRET", "CLIENT_SECRET_FILE", "SCOPES"];
+const OPTIONAL_SETTINGS: &[&str] = &[
+    "CLIENT_SECRET",
+    "CLIENT_SECRET_FILE",
+    "SCOPES",
+    "SESSION_TTL",
+];
 
 /// All recognised per-service setting suffixes.
 fn all_settings() -> Vec<&'static str> {
@@ -36,6 +41,7 @@ const GLOBAL_VARS: &[&str] = &["COOKIE_SECRET", "COOKIE_SECRET_FILE", "LOG"];
 
 const DEFAULT_SCOPES: &str = "openid profile email groups_name";
 const MIN_SECRET_BYTES: usize = 32;
+const DEFAULT_SESSION_TTL: i64 = 12 * 60 * 60;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -70,6 +76,8 @@ pub struct ServiceConfig {
     pub scopes: Vec<String>,
     /// Derived callback URL (`external_url/_kanidm-auth/callback`).
     pub callback_url: Url,
+    /// Session cookie lifetime in seconds.
+    pub session_ttl: i64,
 }
 
 impl std::fmt::Debug for ServiceConfig {
@@ -84,6 +92,7 @@ impl std::fmt::Debug for ServiceConfig {
             .field("socket_path", &self.socket_path)
             .field("scopes", &self.scopes)
             .field("callback_url", &self.callback_url)
+            .field("session_ttl", &self.session_ttl)
             .finish()
     }
 }
@@ -276,6 +285,18 @@ fn parse_service(key: &str, vars: &HashMap<String, String>) -> Result<ServiceCon
         .join("/_kanidm-auth/callback")
         .context("constructing callback URL")?;
 
+    let session_ttl = match vars.get(&format!("KANIBR_{key}_SESSION_TTL")) {
+        Some(raw) => raw
+            .parse::<u32>()
+            .ok()
+            .filter(|ttl| *ttl > 0)
+            .map(i64::from)
+            .with_context(|| {
+                format!("SESSION_TTL must be a positive number of seconds, got {raw:?}")
+            })?,
+        None => DEFAULT_SESSION_TTL,
+    };
+
     Ok(ServiceConfig {
         config_key: key.to_owned(),
         service_name,
@@ -286,6 +307,7 @@ fn parse_service(key: &str, vars: &HashMap<String, String>) -> Result<ServiceCon
         socket_path,
         scopes,
         callback_url,
+        session_ttl,
     })
 }
 
@@ -368,6 +390,7 @@ pub fn test_service_config() -> ServiceConfig {
         callback_url: "https://app.example.com/_kanidm-auth/callback"
             .parse()
             .unwrap(),
+        session_ttl: DEFAULT_SESSION_TTL,
     }
 }
 
@@ -453,6 +476,29 @@ mod tests {
         let mut vars = base_vars();
         vars.insert("KANIBR_MY_SCOPES".into(), "email profile".into());
         assert!(parse_from_vars(&vars).is_err());
+    }
+
+    #[test]
+    fn test_default_session_ttl() {
+        let cfg = parse_from_vars(&base_vars()).expect("should parse");
+        assert_eq!(cfg.services[0].session_ttl, 43_200);
+    }
+
+    #[test]
+    fn test_custom_session_ttl() {
+        let mut vars = base_vars();
+        vars.insert("KANIBR_MY_SESSION_TTL".into(), "3600".into());
+        let cfg = parse_from_vars(&vars).expect("should parse");
+        assert_eq!(cfg.services[0].session_ttl, 3600);
+    }
+
+    #[test]
+    fn test_invalid_session_ttl_rejected() {
+        for bad in ["0", "-5", "abc", "", "9223372036854775807"] {
+            let mut vars = base_vars();
+            vars.insert("KANIBR_MY_SESSION_TTL".into(), bad.into());
+            assert!(parse_from_vars(&vars).is_err(), "accepted {bad:?}");
+        }
     }
 
     #[test]

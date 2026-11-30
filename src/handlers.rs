@@ -107,6 +107,17 @@ async fn handle_auth<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp {
 }
 
 fn redirect_to_login<B>(req: &Request<B>, _state: &Arc<ServiceState>) -> Resp {
+    // Background requests (fetch, websocket) can't complete a cross-origin login
+    // and would only spawn stray OAuth flows; let them fail so the app reloads.
+    // Clients without Sec-Fetch-Mode are treated as navigations.
+    if req
+        .headers()
+        .get("Sec-Fetch-Mode")
+        .is_some_and(|mode| mode != "navigate")
+    {
+        return text(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+
     let return_uri = forwarded_uri(req)
         .map(safe_redirect)
         .unwrap_or_else(|| "/".to_owned());
@@ -266,7 +277,7 @@ async fn handle_callback<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp
         }
     };
 
-    let id_token_exp = {
+    {
         let nonce = Nonce::new(flow.nonce.clone());
         let claims = match id_token.claims(&state.oidc_client.id_token_verifier(), &nonce) {
             Ok(c) => c,
@@ -298,8 +309,7 @@ async fn handle_callback<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp
                 return text(StatusCode::BAD_GATEWAY, "ID token validation failed");
             }
         }
-        claims.expiration().timestamp()
-    };
+    }
 
     // Extract identity fields from the raw JWT payload (signature already validated above).
     let (preferred_username, sub, name, email, groups) = extract_id_claims(id_token);
@@ -309,28 +319,22 @@ async fn handle_callback<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp
         return text(StatusCode::BAD_GATEWAY, "invalid identity token");
     }
 
-    let now = crypto::unix_now();
-    let max_age = (id_token_exp - now).clamp(0, 86_400);
-
     let session_claims = SessionClaims {
         sub: remote_user,
         name,
         email,
         groups,
         service: state.config.service_name.clone(),
-        iat: now,
-        exp: now + max_age,
+        iat: 0,
+        exp: 0,
     };
-
-    let jwt = match sign_session_jwt(&session_claims, &state.crypto) {
-        Ok(t) => t,
+    let session_cookie = match session_set_cookie(session_claims, state, crypto::unix_now()) {
+        Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "failed to sign session JWT");
             return text(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-
-    let session_cookie = build_set_cookie(session_cookie_name(), &jwt, max_age, "/");
     let clear_flow = build_clear_cookie(flow_cookie_name());
     let return_uri = flow.return_uri;
 
@@ -341,6 +345,21 @@ async fn handle_callback<B>(req: &Request<B>, state: &Arc<ServiceState>) -> Resp
         .header("Set-Cookie", clear_flow)
         .body(Full::new(Bytes::new()))
         .unwrap()
+}
+
+/// Sign `claims` as a session valid for the service's `SESSION_TTL` from `now`.
+/// The ID token only establishes identity, so its short lifetime does not bound
+/// the session.
+fn session_set_cookie(
+    mut claims: SessionClaims,
+    state: &ServiceState,
+    now: i64,
+) -> anyhow::Result<String> {
+    let max_age = state.config.session_ttl;
+    claims.iat = now;
+    claims.exp = now + max_age;
+    let jwt = sign_session_jwt(&claims, &state.crypto)?;
+    Ok(build_set_cookie(session_cookie_name(), &jwt, max_age, "/"))
 }
 
 // ── /_kanidm-auth/logout ──────────────────────────────────────────────────────
@@ -563,6 +582,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_auth_no_session_navigation_redirects_to_login() {
+        let state = test_state();
+        let resp = handle(
+            req_with_header("GET", "/auth", "Sec-Fetch-Mode", "navigate"),
+            state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 302);
+    }
+
+    #[tokio::test]
+    async fn test_auth_no_session_background_request_returns_401() {
+        for mode in ["cors", "same-origin", "no-cors", "websocket"] {
+            let state = test_state();
+            let resp = handle(
+                req_with_header("GET", "/auth", "Sec-Fetch-Mode", mode),
+                state,
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), 401, "mode {mode} was redirected");
+            assert!(resp.headers().get("location").is_none());
+            assert!(resp.headers().get("set-cookie").is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn test_auth_preserves_safe_forwarded_uri() {
         let state = test_state();
         let resp = handle(
@@ -688,6 +735,35 @@ mod tests {
             .unwrap();
 
         assert_eq!(resp.status(), 302);
+    }
+
+    #[test]
+    fn test_session_cookie_uses_configured_ttl() {
+        let crypto = Arc::new(CryptoKeys::new(&[0xAB; 32]));
+        let mut config = test_service_config();
+        config.session_ttl = 7200;
+        let state = ServiceState::new_for_test(config, Arc::clone(&crypto));
+        let claims = SessionClaims {
+            sub: "alice".to_string(),
+            name: None,
+            email: None,
+            groups: vec![],
+            service: "test-service".to_string(),
+            iat: 0,
+            exp: 0,
+        };
+        let now = unix_now();
+
+        let cookie = session_set_cookie(claims, &state, now).unwrap();
+
+        assert!(cookie.contains("Max-Age=7200;"), "cookie: {cookie}");
+        let token = cookie
+            .strip_prefix(&format!("{}=", session_cookie_name()))
+            .and_then(|rest| rest.split(';').next())
+            .unwrap();
+        let verified = verify_session_jwt(token, &crypto, "test-service").unwrap();
+        assert_eq!(verified.iat, now);
+        assert_eq!(verified.exp, now + 7200);
     }
 
     // ── Wrong method / unknown path ──────────────────────────────────────────

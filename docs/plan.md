@@ -11,7 +11,7 @@ The implementation will use OAuth2 Authorization Code flow with PKCE S256, OIDC 
 - Reserve `/_kanidm-auth/*` on every protected virtual host.
 - Use one Unix socket per configured Kanidm service integration.
 - Trust Kanidm's per-integration scope mapping as the authorization decision; do not add local group rules.
-- Issue a local signed session cookie whose expiry never exceeds the validated OIDC token expiry.
+- Issue a local signed session cookie whose expiry is set by the per-service `SESSION_TTL`.
 - Do not store login/session state in memory or on disk.
 - Return `Remote-User`, `Remote-Name`, `Remote-Email`, and `Remote-Groups` on successful auth checks.
 - Configure all services through `KANIBR_`-prefixed environment variables.

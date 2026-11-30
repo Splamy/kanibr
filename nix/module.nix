@@ -67,6 +67,12 @@ let
           ];
           description = "OIDC scopes requested from Kanidm. Must include openid.";
         };
+
+        sessionTtl = mkOption {
+          type = types.ints.between 1 4294967295;
+          default = 43200;
+          description = "Session cookie lifetime in seconds. Users disabled in Kanidm stay logged in until it expires.";
+        };
       };
     };
 
@@ -78,6 +84,7 @@ let
     "KANIBR_${key}_EXTERNAL_URL" = service.externalUrl;
     "KANIBR_${key}_SOCKET_PATH" = service.socketPath;
     "KANIBR_${key}_SCOPES" = lib.concatStringsSep " " service.scopes;
+    "KANIBR_${key}_SESSION_TTL" = toString service.sessionTtl;
   };
 
   clientCredentialName = key: "client-secret-${lib.toLower key}";

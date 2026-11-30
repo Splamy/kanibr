@@ -81,6 +81,7 @@ Store the result in `KANIBR_COOKIE_SECRET`.
 | `KANIBR_APP_EXTERNAL_URL`         | **yes**  | Protected origin, e.g. `https://app.example.com/`.                    |
 | `KANIBR_APP_SOCKET_PATH`          | **yes**  | Absolute Unix socket path, e.g. `/run/kanibr/app.sock`.               |
 | `KANIBR_APP_SCOPES`               | no       | Space-separated OIDC scopes (default: `openid profile email groups_name`). Must include `openid`. |
+| `KANIBR_APP_SESSION_TTL`          | no       | Session lifetime in seconds (default: `43200`, 12 h).                  |
 
 Multiple services are configured by using different `<KEY>` labels:
 ```
@@ -168,7 +169,7 @@ instead of recursively redirecting them to login.
 
 | Method | Path                       | Description                                         |
 |--------|----------------------------|-----------------------------------------------------|
-| GET    | `/auth`                    | Forward-auth check; 200 for public auth routes or a valid session, 302 to login otherwise. |
+| GET    | `/auth`                    | Forward-auth check; 200 for public auth routes or a valid session, 302 to login for navigations, 401 for other requests (`Sec-Fetch-Mode` not `navigate`). |
 | GET    | `/_kanidm-auth/login`      | Initiate OAuth2/OIDC login with PKCE S256.         |
 | GET    | `/_kanidm-auth/callback`   | OAuth2 callback; validates state/nonce/code.       |
 | GET    | `/_kanidm-auth/logout`     | Clears session and flow cookies, redirects to `/`. |
@@ -192,7 +193,8 @@ Header values containing non-printable or non-ASCII bytes are silently omitted.
 - **Flow cookie** (`__Host-kanibr-flow`): AES-256-GCM encrypted, 10-minute
   TTL, cleared after successful callback or logout.
 - **Session cookie** (`__Host-kanibr-session`): HS-256 signed JWT, expiry
-  capped at the OIDC ID token expiry (max 24 h as a safety cap).
+  set by `SESSION_TTL` (default 12 h), independent of the short-lived OIDC
+  ID token. A user disabled in Kanidm keeps access until the session expires.
 - Both cookies use `__Host-` prefix (requires HTTPS), `Secure`, `HttpOnly`,
   `SameSite=Lax`, `Path=/`.
 - Cookie values are capped below common browser cookie limits. Excessive OIDC
@@ -203,6 +205,8 @@ Header values containing non-printable or non-ASCII bytes are silently omitted.
   protected application through the `Referer` header.
 - No refresh tokens are stored; an expired session restarts the login flow.
   An active Kanidm SSO session makes this transparent to the user.
+  Only page navigations are redirected to login; background requests
+  (fetch/XHR, websockets) get `401` so they don't start stray OAuth flows.
 - **Provider logout** is intentionally excluded.  `/_kanidm-auth/logout`
   only clears the local cookies and does not invalidate the Kanidm SSO
   session; other Kanidm-protected applications remain logged in.
